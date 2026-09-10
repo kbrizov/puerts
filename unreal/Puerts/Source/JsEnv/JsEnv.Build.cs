@@ -20,9 +20,11 @@ public class JsEnv : ModuleRules
         V11_8_172
     }
 
-    private SupportedV8Versions UseV8Version = 
+    // Lunar Lizard project override: Tencent's default backend is V9_4_146_24; our projects run
+    // V11_8_172 (stock puerts/backend-v8 release V8_11.8.172_with_new_wrap_241205). Not for upstream.
+    private SupportedV8Versions UseV8Version =
 #if UE_4_25_OR_LATER
-        SupportedV8Versions.V9_4_146_24;
+        SupportedV8Versions.V11_8_172;
 #else
         SupportedV8Versions.VDeprecated;
 #endif

@@ -1,0 +1,6 @@
+# Puerts is vendored third-party code -- leave it exactly as upstream ships it.
+# Without this file, Puerts sources inherit the repo-root .clang-format, and a
+# stray format-on-save while reading plugin code would rewrite the whole file
+# and turn the next upstream update into a merge conflict.
+DisableFormat: true
+SortIncludes: Never
