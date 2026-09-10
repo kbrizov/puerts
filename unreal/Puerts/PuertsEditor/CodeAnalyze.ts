@@ -121,8 +121,7 @@ function logErrors(allDiagnostics: readonly ts.Diagnostic[]) {
     let warningCount = 0;
     allDiagnostics.forEach(diagnostic => {
       let message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
-      let category = ts.DiagnosticCategory[diagnostic.category]; // "Error" / "Warning" / "Message" / "Suggestion"
-      let code = `TS${diagnostic.code}`;
+      let category = ts.DiagnosticCategory[diagnostic.category].toLowerCase();
       if (diagnostic.category === ts.DiagnosticCategory.Error) {
           errorCount++;
       } else if (diagnostic.category === ts.DiagnosticCategory.Warning) {
@@ -132,12 +131,12 @@ function logErrors(allDiagnostics: readonly ts.Diagnostic[]) {
         let { line, character } = diagnostic.file.getLineAndCharacterOfPosition(
           diagnostic.start
         );
-        console.error(`  [${category} ${code}] ${diagnostic.file.fileName}(${line + 1},${character + 1}): ${message}`);
+        console.error(`${diagnostic.file.fileName}(${line + 1},${character + 1}): ${category} TS${diagnostic.code}: ${message}`);
       } else {
-        console.error(`  [${category} ${code}] ${message}`);
+        console.error(`${category} TS${diagnostic.code}: ${message}`);
       }
     });
-    console.error(`PuertsEditor: TypeScript reported ${errorCount} error(s), ${warningCount} warning(s).`);
+    console.error(`${errorCount} error(s), ${warningCount} warning(s)`);
 }
 
 type PinCategory = "bool" | "class" | "int64" | "string" | "object" | "struct" | "float" | "enum" | "softobject" | "softclass";
@@ -429,15 +428,11 @@ function watch(configFilePath:string) {
         fileNames.forEach(fileName => {
             fileVersions[fileName] = restoredFileVersions[fileName] || fileVersions[fileName];
         });
-        console.error("==================== PuertsEditor: TypeScript compilation FAILED ====================");
         logErrors(diagnostics);
-        // If any diagnostic points at the generated declaration files, the type generation produced invalid TypeScript.
-        const declErrors = diagnostics.filter(d => d.file && /ue(_bp)?\.d\.ts$/.test(d.file.fileName));
-        if (declErrors.length > 0) {
-            console.error(`PuertsEditor: ${declErrors.length} error(s) originate from generated declaration files (ue.d.ts/ue_bp.d.ts). Regenerate the types (the generator now rejects TypeScript reserved words).`);
+        if (diagnostics.some(d => d.file && /ue(_bp)?\.d\.ts$/.test(d.file.fileName))) {
+            console.error("errors in generated declaration files, regenerate ue.d.ts/ue_bp.d.ts");
         }
-        console.error("PuertsEditor: No JavaScript/Blueprints were generated because of the errors above. Fix them and save again.");
-        console.error("=====================================================================================");
+        console.error("compile failed, nothing generated");
     } else {
         function getClassPathInfo(sourceFilePath: string): {moduleFileName:string, modulePath:string} {
             let modulePath:string = undefined;
@@ -1129,7 +1124,11 @@ function watch(configFilePath:string) {
                         let nameOfModule:string = undefined;
                         while(moduleDeclaration) {
                             let ns = moduleDeclaration.name.text;
-                            ns = ns.startsWith("$") ? ns.substring(1) : ns;
+                            // A leading "$" used to mark an escaped path segment (digit-first directories, 1fba3cf8). Today an
+                            // escaped segment is a "$<charcode>$" sequence (reserved words, invalid characters) that
+                            // TypeScriptVariableNameToFilename() decodes on the native side; stripping its first "$" would corrupt
+                            // it ("$101$num" -> "101$num"), so only strip a lone "$" that does not start such a sequence.
+                            ns = (ns.startsWith("$") && !/^\$\d+\$/.test(ns)) ? ns.substring(1) : ns;
                             nameOfModule = nameOfModule ? (ns + '/' + nameOfModule) : ns;
                             if (ts.isModuleDeclaration(moduleDeclaration.parent)) {
                                 moduleDeclaration = moduleDeclaration.parent;

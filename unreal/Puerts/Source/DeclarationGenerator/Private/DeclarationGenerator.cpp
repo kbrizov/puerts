@@ -87,28 +87,31 @@ bool IsTypeScriptKeyword(const FString& InputString)
 static int32 VerifyNoReservedWordIdentifiers(const FString& Content, const FString& FileLabel)
 {
     const FRegexPattern Pattern(
-        TEXT("(?:^|\\n)\\s*(?:export\\s+)?(?:declare\\s+)?(namespace|enum|class|interface)\\s+([A-Za-z_$][A-Za-z0-9_$]*)"));
+        TEXT("(?:^|\\n)\\s*(?:export\\s+)?(?:declare\\s+)?(namespace|enum|class|interface)\\s+"
+             "([A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*)"));
     FRegexMatcher Matcher(Pattern, Content);
     int32 ViolationCount = 0;
     while (Matcher.FindNext())
     {
         const FString Kind = Matcher.GetCaptureGroup(1);
-        const FString Identifier = Matcher.GetCaptureGroup(2);
-        if (PUERTS_NAMESPACE::IsTypeScriptReservedWord(Identifier))
+        const FString DeclaredName = Matcher.GetCaptureGroup(2);
+        // A namespace declaration may be dotted (`namespace Game.Foo.enum`); every component is an identifier
+        // in its own right and each must be checked, since the generator escapes them one by one.
+        TArray<FString> Components;
+        DeclaredName.ParseIntoArray(Components, TEXT("."));
+        for (const FString& Identifier : Components)
         {
-            ViolationCount++;
-            UE_LOG(LogTemp, Error,
-                TEXT("[Puerts] %s: '%s %s' uses TypeScript reserved word '%s' as an identifier - the declaration "
-                     "file is invalid and TypeScript compilation will abort."),
-                *FileLabel, *Kind, *Identifier, *Identifier);
+            if (PUERTS_NAMESPACE::IsTypeScriptReservedWord(Identifier))
+            {
+                ViolationCount++;
+                UE_LOG(LogTemp, Error, TEXT("%s: '%s %s' uses reserved word '%s' as an identifier"), *FileLabel, *Kind,
+                    *DeclaredName, *Identifier);
+            }
         }
     }
     if (ViolationCount > 0)
     {
-        UE_LOG(LogTemp, Error,
-            TEXT("[Puerts] %s contains %d reserved-word identifier(s); generated types will not compile. This should "
-                 "not happen with the keyword-safe naming rule - please report it."),
-            *FileLabel, ViolationCount);
+        UE_LOG(LogTemp, Error, TEXT("%s: %d reserved-word identifier(s), the file will not compile"), *FileLabel, ViolationCount);
     }
     return ViolationCount;
 }
@@ -642,6 +645,28 @@ void FTypeScriptDeclarationGenerator::RestoreBlueprintTypeDeclInfos(const FStrin
                     FString Namespace =
                         TypeDecl.Mid(NamespaceStart + NS_Keyword.Len(), NamespaceEnd - NamespaceStart - NS_Keyword.Len())
                             .TrimStartAndEnd();
+
+                    // A cached declaration written before reserved words were escaped is invalid TypeScript. Do not restore
+                    // it: the asset is then regenerated (escaped) by this ordinary generation instead of requiring a full one.
+                    TArray<FString> NamespaceParts;
+                    Namespace.ParseIntoArray(NamespaceParts, TEXT("."));
+                    bool bStaleReservedWord = false;
+                    for (const FString& Part : NamespaceParts)
+                    {
+                        if (PUERTS_NAMESPACE::IsTypeScriptReservedWord(Part))
+                        {
+                            bStaleReservedWord = true;
+                            break;
+                        }
+                    }
+                    if (bStaleReservedWord)
+                    {
+                        UE_LOG(LogTemp, Warning, TEXT("discard cached declaration of %s: reserved word in namespace, regenerate"),
+                            *Namespace);
+                        Pos = FileContent.Find(*Start, ESearchCase::CaseSensitive, ESearchDir::FromStart, DeclEnd + End.Len());
+                        continue;
+                    }
+
                     FString PackageName = FString(TEXT("/")) + Namespace.Replace(TEXT("."), TEXT("/"));
 
                     FRegexPattern Pattern(TEXT("\\{\\s+(?:(?:class)|(?:enum))\\s+([\\u4e00-\\u9fa5a-zA-Z0-9_]+)"));
