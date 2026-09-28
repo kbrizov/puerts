@@ -1,0 +1,10 @@
+# Build output: UBT regenerates all of it
+Binaries/
+Intermediate/
+**/obj/
+*.ubtplugin.csproj.props
+*.pdb
+
+# The V8 backend is a release asset on ll-puerts-ue-plugin (see the starter-kit template's
+# Tools/v8-release.txt); the template's bootstrap unpacks it here. Never committed.
+ThirdParty/v8_11.8.172/
