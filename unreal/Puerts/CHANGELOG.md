@@ -4,6 +4,29 @@ This plugin is exported from `unreal/Puerts` in the `kbrizov/puerts` fork of Ten
 deterministic `git subtree split`. Nothing is committed to `ll-puerts-ue-plugin` directly: every
 change, including entries here, is a commit in the fork.
 
+## 1.0.5-ll.2 - 2026-12-03
+
+Fork `master` at `80f29a36`. Since `1.0.5-ll.1`:
+
+- **Tencent's `unreal-2.0.x` up to `96ead7ec` (2026-11-12) is merged** (`bde4a4e9`). For the plugin
+  that is 21 fixes, among them: `Puerts.Gen` no longer generates the editor's dynamic types twice on
+  UE 5.8; the bindings of a recompiled Blueprint or an edited user defined struct are refreshed in
+  the editor; a crash on garbage collection in mixin; an unbound delegate throws where it asserted;
+  an argument of the wrong type throws in several places where it was read unchecked; module loading
+  and timers behave more like Node's; the C# build helper's output path no longer depends on how the
+  plugin's folder is reached.
+- **Fixed: no `Failed to bind native function` warnings for a TypeScript class that inherits an Unreal
+  class** (`af70a6b9`). When the engine duplicated such a class for reinstancing, the copy logged
+  one warning for each function of the class; the copy's functions are no longer marked native.
+- The Lunar Lizard changes of `1.0.5-ll.1` are unchanged: V8 11.8.172 selected in
+  `JsEnv.Build.cs`, the plugin-local `.clang-format`, TypeScript reserved words escaped in generated
+  declarations.
+
+Checked on this tree: it builds for the UE 5.8 editor with V8 11.8.172, Tencent's `Puerts.Functional`
+tests pass there (19), and `unreal/Puerts/Source` passes upstream's format check.
+
+Requires the same V8 11.8.172 backend as `1.0.5-ll.1`, from release `v8-11.8.172-ll.1`.
+
 ## 1.0.5-ll.1 - 2026-09-28
 
 First export. Fork `master` at `9be8e2f4`: `heitara/puerts` master `636b9548` (Tencent `b13e7537`
