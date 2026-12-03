@@ -378,6 +378,10 @@ v8::Local<v8::FunctionTemplate> FStructWrapper::ToFunctionTemplate(v8::Isolate* 
                 auto This = Info.This();
                 FName RequiredFName(*FV8Utils::ToFString(Info.GetIsolate(), Property));
                 auto FixedPropertyName = FV8Utils::ToV8String(InnerIsolate, RequiredFName);
+                // only intercept names that need a FName case fix, otherwise prototype members would be reported
+                // as own properties (hasOwnProperty)
+                if (Property->StrictEquals(FixedPropertyName))
+                    return;
                 if (This->GetPrototype()->IsObject())
                 {
                     auto Proto = This->GetPrototype().As<v8::Object>();
@@ -715,10 +719,10 @@ void FClassWrapper::New(v8::Isolate* Isolate, v8::Local<v8::Context>& Context, c
             UObject* Outer = GetTransientPackage();
             FName Name = NAME_None;
             EObjectFlags ObjectFlags = RF_NoFlags;
-            if (Info.Length() > 0)
+            if (Info.Length() > 0 && !Info[0]->IsNullOrUndefined())
             {
                 Outer = FV8Utils::GetUObject(Context, Info[0]);
-                if (FV8Utils::IsReleasedPtr(Outer))
+                if (!Outer || FV8Utils::IsReleasedPtr(Outer))
                 {
                     FV8Utils::ThrowException(Isolate, "passing a invalid object");
                     return;

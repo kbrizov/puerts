@@ -228,6 +228,10 @@ public:
     virtual v8::Local<v8::Value> AddSoftObjectPtr(v8::Isolate* Isolate, v8::Local<v8::Context> Context,
         FSoftObjectPtr* SoftObjectPtr, UClass* Class, bool IsSoftClass) override;
 
+    virtual FSoftObjectPtr* GetSoftObjectPtr(v8::Isolate* Isolate, v8::Local<v8::Value> Value) override;
+
+    virtual FScriptDelegate* GetDelegatePtr(v8::Isolate* Isolate, v8::Local<v8::Value> Value) override;
+
     bool CheckDelegateProxies(float Tick);
 
     virtual v8::Local<v8::Value> CreateArray(
@@ -363,6 +367,27 @@ private:
 
     std::unordered_multimap<int, FModuleInfo*>::iterator FindModuleInfo(v8::Local<v8::Module> Module);
 
+    // forget the modules not evaluated (errored, uninstantiated ...) so that a later import retries them
+    void DropUnevaluatedModules();
+
+    // a module graph is loaded by the outermost load, a nested load (an esm required during evaluation) must not drop modules
+    struct FEsmLoadScope
+    {
+        FJsEnvImpl* Env;
+        bool Succeeded = false;
+        explicit FEsmLoadScope(FJsEnvImpl* InEnv) : Env(InEnv)
+        {
+            ++Env->EsmLoadDepth;
+        }
+        ~FEsmLoadScope()
+        {
+            if (--Env->EsmLoadDepth == 0 && !Succeeded)
+            {
+                Env->DropUnevaluatedModules();
+            }
+        }
+    };
+
     static v8::MaybeLocal<v8::Module> ResolveModuleCallback(v8::Local<v8::Context> Context, v8::Local<v8::String> Specifier,
 #if V8_MAJOR_VERSION >= 9
         v8::Local<v8::FixedArray> ImportAttributes,    // not implement yet
@@ -387,9 +412,24 @@ private:
             for (TFieldIterator<PropertyMacro> It(Struct); It; ++It)
             {
                 PropertyMacro* Property = *It;
-                TStringConversion<TStringConvert<TCHAR, ANSICHAR>> Name(*Property->GetName());
-                Fields[Name.Get()] = FPropertyTranslator::Create(Property);
+                auto Translator = FPropertyTranslator::Create(Property);
+                // the keys are the names of the accessors (the authored names of the members of a user defined struct)
+                TStringConversion<TStringConvert<TCHAR, ANSICHAR>> Name(*Translator->GetAccessorName());
+                Fields[Name.Get()] = std::move(Translator);
             }
+        }
+
+        // the properties of a blueprint class or user defined struct are recreated when it is recompiled in the editor
+        bool IsStale() const
+        {
+            for (auto& KV : Fields)
+            {
+                if (KV.second->IsPropertyStale())
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         void Merge(v8::Isolate* Isolate, v8::Local<v8::Context> Context, v8::Local<v8::Object> JsObject, void* Ptr)
@@ -579,6 +619,10 @@ private:
 
     TMap<void*, FObjectCacheNode> StructCache;
 
+    // the UScriptStructs stored in the internal field 1 of the struct objects (see BindStruct), the field holds other pointers
+    // in other objects (containers, cpp objects...), so it is read as a UScriptStruct only if it is one of these
+    TMap<const void*, TWeakObjectPtr<UScriptStruct>> BoundScriptStructs;
+
     struct ContainerCacheItem
     {
         v8::UniquePersistent<v8::Value> Container;
@@ -736,6 +780,8 @@ private:
     TMap<FString, v8::Global<v8::Module>> PathToModule;
 
     std::unordered_multimap<int, FModuleInfo*> HashToModuleInfo;
+
+    int32 EsmLoadDepth = 0;
 #endif
 
 #ifdef SINGLE_THREAD_VERIFY

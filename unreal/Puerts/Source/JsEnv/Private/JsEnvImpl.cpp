@@ -991,11 +991,16 @@ void FJsEnvImpl::InitExtensionMethodsMap()
 
 std::unique_ptr<FJsEnvImpl::ObjectMerger>& FJsEnvImpl::GetObjectMerger(UStruct* Struct)
 {
-    if (ObjectMergers.find(Struct) == ObjectMergers.end())
+    auto& Merger = ObjectMergers[Struct];
+#if WITH_EDITOR
+    if (!Merger || Merger->IsStale())
+#else
+    if (!Merger)
+#endif
     {
-        ObjectMergers[Struct] = std::make_unique<ObjectMerger>(this, Struct);
+        Merger = std::make_unique<ObjectMerger>(this, Struct);
     }
-    return ObjectMergers[Struct];
+    return Merger;
 }
 
 void FJsEnvImpl::Merge(v8::Isolate* Isolate, v8::Local<v8::Context> Context, v8::Local<v8::Object> Src, UStruct* DesType, void* Des)
@@ -1077,7 +1082,7 @@ void FJsEnvImpl::NewObjectByClass(const v8::FunctionCallbackInfo<v8::Value>& Inf
         if (Info.Length() > 1 && !Info[1]->IsNullOrUndefined())
         {
             Outer = FV8Utils::GetUObject(Context, Info[1]);
-            if (FV8Utils::IsReleasedPtr(Outer))
+            if (!Outer || FV8Utils::IsReleasedPtr(Outer))
             {
                 FV8Utils::ThrowException(Isolate, "passing a invalid object");
                 return;
@@ -2181,6 +2186,8 @@ void FJsEnvImpl::NotifyUObjectDeleted(const class UObjectBase* ObjectBase, int32
 void FJsEnvImpl::TryReleaseType(UStruct* Struct)
 {
     TypeToTemplateInfoMap.Remove(Struct);
+    // the address may be reused by another struct
+    ObjectMergers.erase(Struct);
 }
 
 // fix ScriptCore.cpp UObject::SkipFunction crash when Function has no parameters
@@ -2419,6 +2426,13 @@ void FJsEnvImpl::ExecuteDelegate(
     if (Iter == DelegateMap.end())
     {
         FV8Utils::ThrowException(Isolate, "can not find the delegate!");
+        return;
+    }
+    if (Iter->second.DelegateProperty && !static_cast<FScriptDelegate*>(DelegatePtr)->IsBound())
+    {
+        // FScriptDelegate::ProcessDelegate asserts on an unbound (or stale) delegate
+        FV8Utils::ThrowException(Isolate, "can not execute an unbound delegate!");
+        return;
     }
     auto SignatureFunction = Iter->second.SignatureFunction;
     if (JsCallbackPrototypeMap.find(SignatureFunction) == JsCallbackPrototypeMap.end())
@@ -2939,9 +2953,13 @@ v8::Local<v8::Value> FJsEnvImpl::FindOrAddContainer(v8::Isolate* Isolate, v8::Lo
 void FJsEnvImpl::BindStruct(
     FScriptStructWrapper* ScriptStructWrapper, void* Ptr, v8::Local<v8::Object> JSObject, bool PassByPointer)
 {
+    UScriptStruct* BoundStruct = static_cast<UScriptStruct*>(ScriptStructWrapper->Struct.Get());
     DataTransfer::SetPointer(MainIsolate, JSObject, Ptr, 0);
-    DataTransfer::SetPointer(
-        MainIsolate, JSObject, static_cast<UScriptStruct*>(ScriptStructWrapper->Struct.Get()), 1);    // add type info
+    DataTransfer::SetPointer(MainIsolate, JSObject, BoundStruct, 1);    // add type info
+    if (BoundStruct && !BoundScriptStructs.Contains(BoundStruct))
+    {
+        BoundScriptStructs.Add(BoundStruct, BoundStruct);
+    }
 
     if (!PassByPointer)
     {
@@ -3226,8 +3244,15 @@ bool FJsEnvImpl::IsInstanceOf(UStruct* Struct, v8::Local<v8::Object> JsObject)
     //这里如果外面传一个非uobject或者ustructsrcipt的object,可能会有问题
     if (Cast<UScriptStruct>(Struct))
     {
-        UScriptStruct* ObjectStruct = (UScriptStruct*) FV8Utils::GetPointer(JsObject, 1);
-        return ObjectStruct && ObjectStruct->IsChildOf(Struct);
+        // the internal field 1 is a UScriptStruct in struct objects only
+        auto WeakStructPtr = BoundScriptStructs.Find(FV8Utils::GetPointer(JsObject, 1));
+        UScriptStruct* ObjectStruct = WeakStructPtr ? WeakStructPtr->Get() : nullptr;
+        if (ObjectStruct)
+        {
+            return ObjectStruct->IsChildOf(Struct);
+        }
+        // a struct bound as a cpp type (UsingUStruct, e.g. FVector) uses the UScriptStruct as its type id
+        return CppObjectMapper.IsInstanceOfCppObject(MainIsolate, Struct, JsObject);
     }
     else
     {
@@ -3268,6 +3293,24 @@ v8::Local<v8::Value> FJsEnvImpl::AddSoftObjectPtr(
         },
         v8::WeakCallbackType::kInternalFields);
     return JSObject;
+}
+
+FSoftObjectPtr* FJsEnvImpl::GetSoftObjectPtr(v8::Isolate* Isolate, v8::Local<v8::Value> Value)
+{
+    if (!Value->IsObject() || !SoftObjectPtrTemplate.Get(Isolate)->HasInstance(Value))
+    {
+        return nullptr;
+    }
+    return FV8Utils::GetPointerFast<FSoftObjectPtr>(Value.As<v8::Object>());
+}
+
+FScriptDelegate* FJsEnvImpl::GetDelegatePtr(v8::Isolate* Isolate, v8::Local<v8::Value> Value)
+{
+    if (!Value->IsObject() || !DelegateTemplate.Get(Isolate)->HasInstance(Value))
+    {
+        return nullptr;
+    }
+    return FV8Utils::GetPointerFast<FScriptDelegate>(Value.As<v8::Object>());
 }
 
 v8::Local<v8::Value> FJsEnvImpl::UETypeToJsClass(v8::Isolate* Isolate, v8::Local<v8::Context> Context, UField* Type)
@@ -3447,7 +3490,14 @@ void FJsEnvImpl::SetJsTakeRefInTs(const v8::FunctionCallbackInfo<v8::Value>& Inf
     v8::Local<v8::Context> Context = Isolate->GetCurrentContext();
     CHECK_V8_ARGS(EArgObject);
 
-    UObject* Object = FV8Utils::GetUObject(Context, Info[0]);
+    // only the objects of UObjects (the raw pointer is checked in ObjectMap before dereferenced)
+    void* Ptr = FV8Utils::GetPointer(Context, Info[0]);
+    UObject* Object = Ptr && ObjectMap.Contains(static_cast<UObject*>(Ptr)) ? FV8Utils::GetUObject(Context, Info[0]) : nullptr;
+    if (!Object || Object == RELEASED_UOBJECT)
+    {
+        FV8Utils::ThrowException(Isolate, "passing a invalid object");
+        return;
+    }
 
     bool Existed;
     auto TemplateInfoPtr = GetTemplateInfoOfType(Object->GetClass(), Existed);
@@ -3459,7 +3509,7 @@ bool FJsEnvImpl::GetContainerTypeProperty(v8::Local<v8::Context> Context, v8::Lo
     if (Value->IsInt32())
     {
         int Type = Value->Int32Value(Context).ToChecked();
-        if (Type >= MaxBuiltinType)
+        if (Type < 0 || Type >= MaxBuiltinType)
         {
             *PropertyPtr = nullptr;
             return false;
@@ -3631,6 +3681,29 @@ std::unordered_multimap<int, FJsEnvImpl::FModuleInfo*>::iterator FJsEnvImpl::Fin
         }
     }
     return HashToModuleInfo.end();
+}
+
+void FJsEnvImpl::DropUnevaluatedModules()
+{
+    for (auto It = PathToModule.CreateIterator(); It; ++It)
+    {
+        if (It.Value().Get(MainIsolate)->GetStatus() != v8::Module::kEvaluated)
+        {
+            It.RemoveCurrent();
+        }
+    }
+    for (auto It = HashToModuleInfo.begin(); It != HashToModuleInfo.end();)
+    {
+        if (It->second->Module.Get(MainIsolate)->GetStatus() != v8::Module::kEvaluated)
+        {
+            delete It->second;
+            It = HashToModuleInfo.erase(It);
+        }
+        else
+        {
+            ++It;
+        }
+    }
 }
 
 v8::MaybeLocal<v8::Module> FJsEnvImpl::ResolveModuleCallback(v8::Local<v8::Context> Context, v8::Local<v8::String> Specifier,
@@ -3868,7 +3941,11 @@ v8::MaybeLocal<v8::Module> FJsEnvImpl::FetchESModuleTree(v8::Local<v8::Context> 
             }
         }
 
-        auto RefModule = FetchCJSModuleAsESModule(Context, OutPath.EndsWith(TEXT(".cjs")) ? OutPath : RefModuleName);
+        // a resolved file (.cjs, .json, a package.json of a cjs package) is required by its full path, the specifier may be
+        // relative to the importer
+        const bool RequireByPath =
+            OutPath.EndsWith(TEXT(".cjs")) || OutPath.EndsWith(TEXT(".json")) || OutPath.EndsWith(TEXT(".cbc"));
+        auto RefModule = FetchCJSModuleAsESModule(Context, RequireByPath ? OutPath : RefModuleName);
 
         if (RefModule.IsEmpty())
         {
@@ -3912,6 +3989,7 @@ void FJsEnvImpl::ExecuteModule(const FString& ModuleName)
     {
         v8::TryCatch TryCatch(Isolate);
         v8::Local<v8::Module> RootModule;
+        FEsmLoadScope LoadScope(this);
 
         if (!FetchESModuleTree(Context, OutPath).ToLocal(&RootModule))
         {
@@ -3920,9 +3998,19 @@ void FJsEnvImpl::ExecuteModule(const FString& ModuleName)
             return;
         }
 
-        if (RootModule->InstantiateModule(Context, ResolveModuleCallback).FromMaybe(false))
+        v8::Local<v8::Value> Result;
+        if (RootModule->InstantiateModule(Context, ResolveModuleCallback).FromMaybe(false) &&
+            RootModule->Evaluate(Context).ToLocal(&Result) && Result->IsPromise() &&
+            Result.As<v8::Promise>()->State() == v8::Promise::kRejected)
         {
-            __USE(RootModule->Evaluate(Context));
+            v8::Local<v8::Promise> ResultPromise = Result.As<v8::Promise>();
+            v8::Local<v8::Function> Noop;
+            if (v8::Function::New(Context, [](const v8::FunctionCallbackInfo<v8::Value>&) {}).ToLocal(&Noop))
+            {
+                (void) ResultPromise->Catch(Context, Noop);
+            }
+            ResultPromise->MarkAsHandled();
+            Isolate->ThrowException(ResultPromise->Result());
         }
 
         if (TryCatch.HasCaught())
@@ -3930,6 +4018,7 @@ void FJsEnvImpl::ExecuteModule(const FString& ModuleName)
             Logger->Error(FV8Utils::TryCatchToString(Isolate, &TryCatch));
             return;
         }
+        LoadScope.Succeeded = true;
     }
     else
 #endif
@@ -3980,6 +4069,7 @@ void FJsEnvImpl::EvalScript(const v8::FunctionCallbackInfo<v8::Value>& Info)
     {
         FString FullPath = FV8Utils::ToFString(Isolate, Info[3]);
         v8::Local<v8::Module> RootModule;
+        FEsmLoadScope LoadScope(this);
 
         if (!FetchESModuleTree(Context, FullPath).ToLocal(&RootModule))
         {
@@ -3995,18 +4085,33 @@ void FJsEnvImpl::EvalScript(const v8::FunctionCallbackInfo<v8::Value>& Info)
                 if (Result->IsPromise())
                 {
                     v8::Local<v8::Promise> ResultPromise(Result.As<v8::Promise>());
-                    while (ResultPromise->State() == v8::Promise::kPending)
+                    if (ResultPromise->State() == v8::Promise::kPending)
                     {
+                        // runs all queued microtasks, if still pending the module waits for something else (a timer, io ...),
+                        // which can not be settled in this synchronous call
                         Isolate->PerformMicrotaskCheckpoint();
+                    }
+                    if (ResultPromise->State() == v8::Promise::kPending)
+                    {
+                        FV8Utils::ThrowException(Isolate,
+                            FString::Printf(TEXT("[Puer004] top-level await of %s can not be settled synchronously"), *FullPath));
+                        return;
                     }
 
                     if (ResultPromise->State() == v8::Promise::kRejected)
                     {
+                        // a handler is needed, or the rejection is still reported as unhandled
+                        v8::Local<v8::Function> Noop;
+                        if (v8::Function::New(Context, [](const v8::FunctionCallbackInfo<v8::Value>&) {}).ToLocal(&Noop))
+                        {
+                            (void) ResultPromise->Catch(Context, Noop);
+                        }
                         ResultPromise->MarkAsHandled();
                         Isolate->ThrowException(ResultPromise->Result());
                         return;
                     }
                 }
+                LoadScope.Succeeded = true;
                 Info.GetReturnValue().Set(RootModule->GetModuleNamespace());
             }
         }
@@ -4278,12 +4383,12 @@ void FJsEnvImpl::ClearInterval(const v8::FunctionCallbackInfo<v8::Value>& Info)
         // 屏蔽这条只在mocha中出现的警告
         // Logger->Warn(TEXT("Calling ClearInterval with a Null or Undefined."));
     }
-    else
+    else if (Info[0]->IsInt32())
     {
-        CHECK_V8_ARGS(EArgInt32);
         int HandleId = Info[0]->Int32Value(Context).ToChecked();
         RemoveFTickerDelegateHandle(HandleId);
     }
+    // an id that is not a timer id is ignored (same as node)
 }
 
 void FJsEnvImpl::SetInterval(const v8::FunctionCallbackInfo<v8::Value>& Info)

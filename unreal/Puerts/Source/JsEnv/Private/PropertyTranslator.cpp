@@ -173,32 +173,35 @@ void FPropertyTranslator::SetAccessor(v8::Isolate* Isolate, v8::Local<v8::Functi
     }
     else
     {
-        auto OwnerStruct = Property->GetOwnerStruct();
         auto Self = v8::External::New(Isolate, this);
         auto GetterTemplate = v8::FunctionTemplate::New(Isolate, Getter, Self);
         auto SetterTemplate = v8::FunctionTemplate::New(Isolate, Setter, Self);
-#if !defined(ENGINE_INDEPENDENT_JSENV)
-        FString PropertyName = OwnerStruct && OwnerStruct->IsA<UUserDefinedStruct>() ?
-#if ENGINE_MINOR_VERSION >= 23 || ENGINE_MAJOR_VERSION > 4
-                                                                                     Property->GetAuthoredName()
-#else
-                                                                                     Property->GetDisplayNameText().ToString()
-#endif
-                                                                                     : Property->GetName();
-#ifdef PUERTS_WITH_EDITOR_SUFFIX
-        if (Property->IsEditorOnlyProperty())
-        {
-            PropertyName += EditorOnlyPropertySuffix;
-        }
-#endif
-
         Template->PrototypeTemplate()->SetAccessorProperty(
-            FV8Utils::InternalString(Isolate, PropertyName), GetterTemplate, SetterTemplate, v8::DontDelete);
-#else
-        Template->PrototypeTemplate()->SetAccessorProperty(
-            FV8Utils::InternalString(Isolate, Property->GetName()), GetterTemplate, SetterTemplate, v8::DontDelete);
-#endif
+            FV8Utils::InternalString(Isolate, GetAccessorName()), GetterTemplate, SetterTemplate, v8::DontDelete);
     }
+}
+
+FString FPropertyTranslator::GetAccessorName() const
+{
+#if !defined(ENGINE_INDEPENDENT_JSENV)
+    auto OwnerStruct = Property->GetOwnerStruct();
+    FString PropertyName = OwnerStruct && OwnerStruct->IsA<UUserDefinedStruct>() ?
+#if ENGINE_MINOR_VERSION >= 23 || ENGINE_MAJOR_VERSION > 4
+                                                                                 Property->GetAuthoredName()
+#else
+                                                                                 Property->GetDisplayNameText().ToString()
+#endif
+                                                                                 : Property->GetName();
+#ifdef PUERTS_WITH_EDITOR_SUFFIX
+    if (Property->IsEditorOnlyProperty())
+    {
+        PropertyName += EditorOnlyPropertySuffix;
+    }
+#endif
+    return PropertyName;
+#else
+    return Property->GetName();
+#endif
 }
 
 class FInt32PropertyTranslator : public FPropertyTranslator
@@ -513,7 +516,7 @@ public:
     bool JsToUE(v8::Isolate* Isolate, v8::Local<v8::Context>& Context, const v8::Local<v8::Value>& Value, void* ValuePtr,
         bool DeepCopy) const override
     {
-        FSoftObjectPtr* Ptr = static_cast<FSoftObjectPtr*>(FV8Utils::GetPointer(Context, Value));
+        FSoftObjectPtr* Ptr = FV8Utils::IsolateData<IObjectMapper>(Isolate)->GetSoftObjectPtr(Isolate, Value);
         if (!Ptr)
         {
             FV8Utils::ThrowException(Isolate, "passing a invalid object for FSoftObjectPtr");
@@ -544,7 +547,7 @@ public:
     bool JsToUE(v8::Isolate* Isolate, v8::Local<v8::Context>& Context, const v8::Local<v8::Value>& Value, void* ValuePtr,
         bool DeepCopy) const override
     {
-        FSoftObjectPtr* Ptr = static_cast<FSoftObjectPtr*>(FV8Utils::GetPointer(Context, Value));
+        FSoftObjectPtr* Ptr = FV8Utils::IsolateData<IObjectMapper>(Isolate)->GetSoftObjectPtr(Isolate, Value);
         if (!Ptr)
         {
             FV8Utils::ThrowException(Isolate, "passing a invalid object for FSoftObjectPtr");
@@ -683,6 +686,13 @@ public:
 
         if (Ptr)
         {
+            // a native object of other type (UObject, container, other struct...) is not a value of the struct
+            if (UNLIKELY(!FV8Utils::IsolateData<IObjectMapper>(Isolate)->IsInstanceOf(
+                    StructProperty->Struct, Value->ToObject(Context).ToLocalChecked())))
+            {
+                ThrowInvalidValue(Isolate);
+                return false;
+            }
             if (DeepCopy || !ParamShallowCopySize)
             {
                 StructProperty->CopySingleValue(ValuePtr, Ptr);
@@ -694,10 +704,39 @@ public:
         }
         else if (Value->IsObject())
         {
+            // a native object without pointer is not merged as a plain object
+            if (UNLIKELY(Value.As<v8::Object>()->InternalFieldCount() > 0))
+            {
+                ThrowInvalidValue(Isolate);
+                return false;
+            }
             FV8Utils::IsolateData<IObjectMapper>(Isolate)->Merge(
                 Isolate, Context, Value->ToObject(Context).ToLocalChecked(), StructProperty->Struct, ValuePtr);
         }
         return true;
+    }
+
+    bool JsToUEFast(v8::Isolate* Isolate, v8::Local<v8::Context>& Context, const v8::Local<v8::Value>& Value, void* TempBuff,
+        void** OutValuePtr) const override
+    {
+        void* Ptr = FV8Utils::GetPointer(Context, Value);
+
+        // a mismatched object is rejected by JsToUE
+        if (Ptr && FV8Utils::IsolateData<IObjectMapper>(Isolate)->IsInstanceOf(
+                       StructProperty->Struct, Value->ToObject(Context).ToLocalChecked()))
+        {
+            *OutValuePtr = Ptr;
+            return true;
+        }
+        *OutValuePtr = TempBuff;
+        return JsToUE(Isolate, Context, Value, TempBuff, false);
+    }
+
+private:
+    void ThrowInvalidValue(v8::Isolate* Isolate) const
+    {
+        FV8Utils::ThrowException(
+            Isolate, FString::Printf(TEXT("passing a invalid object for %s"), *StructProperty->Struct->GetName()));
     }
 };
 
@@ -1095,7 +1134,8 @@ public:
         }
         else
         {
-            auto Src = static_cast<FScriptDelegate*>(FV8Utils::GetPointer(Context, Value, 0));
+            // only a delegate wrapper (the other wrappers were misread as a FScriptDelegate before)
+            auto Src = FV8Utils::IsolateData<IObjectMapper>(Isolate)->GetDelegatePtr(Isolate, Value);
             if (Des && Src)
             {
                 *Des = *Src;
@@ -1146,6 +1186,12 @@ public:
     //    value : realvalue
     // }
 
+    // a native object (e.g. a struct passed directly) is not a $ref container, its element 0 may be the memory holder
+    static bool IsRefContainer(const v8::Local<v8::Value>& Value)
+    {
+        return Value->IsObject() && Value.As<v8::Object>()->InternalFieldCount() == 0;
+    }
+
     v8::Local<v8::Value> UEToJs(
         v8::Isolate* Isolate, v8::Local<v8::Context>& Context, const void* ValuePtr, bool PassByPointer) const override
     {
@@ -1157,7 +1203,7 @@ public:
     bool JsToUE(v8::Isolate* Isolate, v8::Local<v8::Context>& Context, const v8::Local<v8::Value>& Value, void* ValuePtr,
         bool DeepCopy) const override
     {
-        if (Value->IsObject())
+        if (IsRefContainer(Value))
         {
             auto Outer = Value->ToObject(Context).ToLocalChecked();
             auto Realvalue = Outer->Get(Context, 0).ToLocalChecked();
@@ -1169,7 +1215,7 @@ public:
     virtual bool JsToUEFast(v8::Isolate* Isolate, v8::Local<v8::Context>& Context, const v8::Local<v8::Value>& Value,
         void* TempBuff, void** OutValuePtr) const override
     {
-        if (Value->IsObject())
+        if (IsRefContainer(Value))
         {
             auto Outer = Value->ToObject(Context).ToLocalChecked();
             auto Realvalue = Outer->Get(Context, 0).ToLocalChecked();
@@ -1182,7 +1228,7 @@ public:
     void UEOutToJs(v8::Isolate* Isolate, v8::Local<v8::Context>& Context, const v8::Local<v8::Value>& Value, const void* ValuePtr,
         bool PassByPointer) const override
     {
-        if (Value->IsObject())
+        if (IsRefContainer(Value))
         {
             auto Outer = Value->ToObject(Context).ToLocalChecked();
             if (Inner->ParamShallowCopySize)

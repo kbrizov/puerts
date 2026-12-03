@@ -180,6 +180,7 @@ void UJSGeneratedClass::Override(v8::Isolate* Isolate, UClass* Class, UFunction*
     if (Class->HasAnyInternalFlags(EInternalObjectFlags::RootSet) || GUObjectArray.IsDisregardForGC(Class))
     {
         Function->AddToRoot();
+        Super->AddToRoot();
     }
 }
 
@@ -190,6 +191,11 @@ UFunction* UJSGeneratedClass::Mixin(v8::Isolate* Isolate, UClass* Class, UFuncti
 
     if (!Existed)
     {
+        // the duplicate binds its native function by name on the class (UE4 warns "Failed to bind native function" otherwise)
+        if (Super->HasAnyFunctionFlags(FUNC_Native))
+        {
+            Class->AddNativeFunction(*Super->GetName(), Super->GetNativeFunc());
+        }
         UFunction* Tmp =
             Cast<UFunction>(StaticDuplicateObject(Super, Class, Super->GetFName(), RF_AllFlags, UFunction::StaticClass()));
         Tmp->SetSuperStruct(Super);
@@ -253,6 +259,7 @@ UFunction* UJSGeneratedClass::Mixin(v8::Isolate* Isolate, UClass* Class, UFuncti
     if (Class->HasAnyInternalFlags(EInternalObjectFlags::RootSet) || GUObjectArray.IsDisregardForGC(Class))
     {
         Function->AddToRoot();
+        Super->AddToRoot();
     }
 
     Function->Original = Super;
