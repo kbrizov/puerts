@@ -4,10 +4,12 @@ on:
     paths: 
       - unreal/Puerts/Source/**
       - .clang-format
+      - .github/workflows/clang-format-check.yml
   pull_request:
     paths: 
       - unreal/Puerts/Source/**
       - .clang-format
+      - .github/workflows/clang-format-check.yml
 jobs:
   formatting-check:
     name: Formatting Check
@@ -19,6 +21,10 @@ jobs:
             exclude: 'WasmCore/ThirdPart'
     steps:
     - uses: actions/checkout@v3
+    # unreal/Puerts/.clang-format switches formatting off for a project that carries the plugin, so that a
+    # format-on-save there never rewrites it. Here it would hide the root .clang-format from the check.
+    - name: Check against the root .clang-format
+      run: rm unreal/Puerts/.clang-format
     - name: Run clang-format style check
       uses: jidicula/clang-format-action@v4.9.0
       with:
