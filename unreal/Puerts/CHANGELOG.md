@@ -6,6 +6,17 @@ script; the versions up to `1.0.5-ll.2` carry the folder's commit history as wel
 committed to `ll-puerts-ue-plugin` directly: every change, including entries here, is a commit in
 the fork.
 
+## 1.0.5-ll.3 - 2026-12-03
+
+Fork `master` at `499be589`. No change to the plugin's code: this version differs from `1.0.5-ll.2`
+in this file alone.
+
+It is the first version made by the fork's export script as it is since `499be589`: one commit that
+holds `unreal/Puerts` as it is on the fork's `master`, on top of what was here. Up to `1.0.5-ll.2` an
+export rebuilt the folder's whole commit history from the fork's.
+
+Requires the same V8 11.8.172 backend as `1.0.5-ll.1`, from release `v8-11.8.172-ll.1`.
+
 ## 1.0.5-ll.2 - 2026-12-03
 
 Fork `master` at `80f29a36`. Since `1.0.5-ll.1`:
