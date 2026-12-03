@@ -57,6 +57,8 @@ public:
 
     virtual void Bind() override;
 
+    virtual void Serialize(FArchive& Ar) override;
+
     void RedirectToTypeScript(UFunction* InFunction);
 
     void RedirectToTypeScriptFinish();
