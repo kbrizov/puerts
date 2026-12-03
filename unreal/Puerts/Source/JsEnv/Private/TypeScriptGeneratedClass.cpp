@@ -270,6 +270,26 @@ bool UTypeScriptGeneratedClass::NotSupportInject()
             GetName().StartsWith("PLACEHOLDER-") || GetName().StartsWith("HOTRELOADED_"));
 }
 
+void UTypeScriptGeneratedClass::Serialize(FArchive& Ar)
+{
+    Super::Serialize(Ar);
+
+    // A class duplicated for reinstancing has its functions post-loaded, and so bound, before the class itself
+    // (FBlueprintSupport::DuplicateAllFields), and the duplicate has an empty NativeFunctionLookupTable: every function
+    // still flagged FUNC_Native logs "Failed to bind native function". The duplicated functions are read before the
+    // class is, so the flag is cleared here, ahead of the same clearing in Bind.
+    const bool bIsReadingReinstancingDuplicate =
+        GIsDuplicatingClassForReinstancing && Ar.IsLoading() && Ar.HasAnyPortFlags(PPF_Duplicate);
+    if (bIsReadingReinstancingDuplicate && GetName().StartsWith("REINST_"))
+    {
+        for (TFieldIterator<UFunction> FuncIt(this, EFieldIteratorFlags::ExcludeSuper); FuncIt; ++FuncIt)
+        {
+            auto Function = *FuncIt;
+            Function->FunctionFlags &= ~FUNC_Native;
+        }
+    }
+}
+
 void UTypeScriptGeneratedClass::Bind()
 {
     if (GetName().StartsWith("REINST_"))
