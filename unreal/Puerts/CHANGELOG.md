@@ -1,8 +1,10 @@
 # Changelog
 
-This plugin is exported from `unreal/Puerts` in the `kbrizov/puerts` fork of Tencent's PuerTS by a
-deterministic `git subtree split`. Nothing is committed to `ll-puerts-ue-plugin` directly: every
-change, including entries here, is a commit in the fork.
+This plugin is `unreal/Puerts` of the `kbrizov/puerts` fork of Tencent's PuerTS. Each version is one
+commit here that holds that folder as it was on the fork's `master`, made by the fork's export
+script; the versions up to `1.0.5-ll.2` carry the folder's commit history as well. Nothing is
+committed to `ll-puerts-ue-plugin` directly: every change, including entries here, is a commit in
+the fork.
 
 ## 1.0.5-ll.2 - 2026-12-03
 
